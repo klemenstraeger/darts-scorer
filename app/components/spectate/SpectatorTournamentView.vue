@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { TournamentFormat, TournamentMatch, TournamentStanding } from '~/types/tournament'
+import { isRoundFormat } from '#shared/tournament'
 
 const props = defineProps<{
   format: TournamentFormat
@@ -70,6 +71,12 @@ const relevantMatches = computed(() => {
       </div>
     </template>
 
+    <TournamentRounds
+      v-if="isRoundFormat(format)"
+      :format="format"
+      :matches="matches"
+      :standings="standings"
+    />
     <!-- League -->
     <template v-if="isLeague">
       <div class="flex flex-col gap-sm">

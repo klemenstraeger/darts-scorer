@@ -102,6 +102,8 @@ const trainingIcons: Record<string, string> = {
 }
 
 const tournamentFormats = [
+  { title: 'Swiss', description: 'Pair similar records over a fixed number of rounds.' },
+  { title: 'Double Elimination', description: 'Keep playing until your second defeat.' },
   { title: 'Knockout', description: 'Single-elimination bracket with instant advancement.' },
   { title: 'League', description: 'Round-robin standings with form tracking.' },
   { title: 'Groups', description: 'Group stages with configurable advance rules.' },

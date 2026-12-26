@@ -1,11 +1,9 @@
-/** Tournament domain types matching server schema. */
+import type { TeamMode, TournamentFormat } from '#shared/tournament'
 
-export type TournamentFormat = 'knockout' | 'league' | 'group_only' | 'group_knockout'
+export type { TeamMode, TournamentFormat } from '#shared/tournament'
 export type TournamentStatus = 'created' | 'in_progress' | 'completed'
 export type MatchStatus = 'pending' | 'in_progress' | 'completed'
 export type MatchPhase = 'group' | 'knockout' | 'main'
-
-export type TeamMode = 'doubles' | null
 
 export interface TournamentSummary {
   id: number
@@ -80,13 +78,15 @@ export interface MatchStartConfig {
   setsToWin: number
   matchId: number
   tournamentId: number
-  teamMode?: 'doubles' | null
-  playerOrder?: string[]
+  teamMode?: TeamMode
+  rosters?: string[][]
 }
 
 export const FORMAT_LABELS: Record<TournamentFormat, string> = {
   knockout: 'Knockout',
   league: 'League',
+  swiss: 'Swiss',
+  double_elimination: 'Double Elimination',
   group_only: 'Groups',
   group_knockout: 'Groups + Knockout',
 }
@@ -94,6 +94,8 @@ export const FORMAT_LABELS: Record<TournamentFormat, string> = {
 export const FORMAT_COLORS: Record<TournamentFormat, string> = {
   knockout: 'red',
   league: 'blue',
+  swiss: 'green',
+  double_elimination: 'red',
   group_only: 'green',
   group_knockout: 'purple',
 }

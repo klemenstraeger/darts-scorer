@@ -11,6 +11,7 @@ export type BotDifficulty = 'easy' | 'medium' | 'hard' | 'pro'
 export type InputMode = 'per_dart' | 'per_visit'
 
 export interface PlayerDescriptor {
+  members?: string[]
   name: string
   isBot?: boolean
   botDifficulty?: BotDifficulty
@@ -30,6 +31,8 @@ export interface Turn {
 }
 
 export interface Player {
+  members?: string[]
+  totalLegs?: number
   name: string
   score: number
   legs_won: number
@@ -56,7 +59,10 @@ export interface GameState {
   leg_starting_player: number
 }
 
-// ── Helper functions ──
+// The engine resets turns at each leg and removes a visit on undo.
+export function nextThrower(player: Player) {
+  return player.members?.length ? player.members[player.turns.length % player.members.length] : undefined
+}
 
 export function throwPoints(t: ThrowResult): number {
   if (t.segment === 25)

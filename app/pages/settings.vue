@@ -144,7 +144,7 @@ const inputModes: { id: InputMode, label: string, description: string, icon: str
           </div>
           <div class="flex flex-col gap-[2px]">
             <span class="text-[0.9rem] font-bold text-fg">Teams</span>
-            <span class="text-fg-muted text-[0.75rem]">Create and manage teams for doubles</span>
+            <span class="text-fg-muted text-[0.75rem]">Create and manage tournament teams</span>
           </div>
         </div>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="text-fg-muted">

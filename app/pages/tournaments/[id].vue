@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import type { TournamentDetail } from '~/types/tournament'
+import type { MatchStartConfig, TournamentDetail } from '~/types/tournament'
+import { isRoundFormat } from '#shared/tournament'
 
 const route = useRoute()
 const tournamentId = computed(() => Number(route.params.id))
 
-const { hasActiveGame, checkActiveGame, hasGame, newGame } = useGameState()
-const { setContext } = useTournamentContext()
+const { hasActiveGame, checkActiveGame, hasGame, newGame, stopGame, waitForGameSave } = useGameState()
+
 const { ensureLoaded: ensurePlayers } = usePlayers()
 
 const tournament = ref<TournamentDetail | null>(null)
@@ -49,6 +50,7 @@ async function fetchTournament() {
   loading.value = true
   error.value = ''
   try {
+    await waitForGameSave()
     tournament.value = await $fetch<TournamentDetail>(`/api/tournament/${tournamentId.value}`)
   }
   catch (e: any) {
@@ -138,32 +140,22 @@ async function doPlayMatch(matchId: number) {
     return
   playingMatch.value = true
   try {
-    const config = await $fetch<{
-      player1Name: string
-      player2Name: string
-      gameMode: string
-      checkout: string
-      legsToWin: number
-      setsToWin: number
-      matchId: number
-      tournamentId: number
-      teamMode?: 'doubles' | null
-      playerOrder?: string[]
-    }>(`/api/tournament/${tournamentId.value}/match/${matchId}/start`, {
+    if (hasActiveGame.value || hasGame.value)
+      await stopGame()
+    const config = await $fetch<MatchStartConfig>(`/api/tournament/${tournamentId.value}/match/${matchId}/start`, {
       method: 'POST',
     })
 
-    // Doubles: create a 4-player game with interleaved team member order
-    const playerNames = config.teamMode === 'doubles' && config.playerOrder
-      ? config.playerOrder
-      : [config.player1Name, config.player2Name]
-
-    newGame(config.gameMode, playerNames, {
+    const sides = [config.player1Name, config.player2Name].map((name, i) => ({
+      name,
+      members: config.rosters?.[i],
+    }))
+    newGame(config.gameMode, sides, {
+      tournament: { matchId: config.matchId, tournamentId: config.tournamentId },
       checkout: config.checkout,
       legs_to_win: config.legsToWin,
       sets_to_win: config.setsToWin,
     })
-    setContext(config.matchId, config.tournamentId)
     navigateTo('/game')
   }
   catch (e: any) {
@@ -178,6 +170,7 @@ async function applySchedule() {
   scheduling.value = true
   scheduleError.value = ''
   try {
+    await waitForGameSave()
     tournament.value = await $fetch<TournamentDetail>(`/api/tournament/${tournamentId.value}/schedule`, {
       method: 'POST',
       body: {
@@ -244,7 +237,7 @@ async function deleteTournament() {
               </h1>
               <div class="flex items-center gap-sm flex-wrap">
                 <FormatBadge :format="tournament.format" />
-                <span v-if="tournament.teamMode" class="text-[0.65rem] font-bold text-yellow uppercase tracking-wide px-sm py-[1px] rounded-sm border-2 border-black bg-yellow-light">Doubles</span>
+                <span v-if="tournament.teamMode" class="text-[0.65rem] font-bold text-yellow uppercase tracking-wide px-sm py-[1px] rounded-sm border-2 border-black bg-yellow-light">Teams</span>
                 <span class="text-[0.75rem] text-fg-muted">{{ settingsSummary }}</span>
                 <span class="text-[0.75rem] text-fg-muted">{{ tournament.playerCount }} {{ tournament.teamMode ? 'teams' : 'players' }}</span>
               </div>
@@ -289,6 +282,14 @@ async function deleteTournament() {
           />
         </div>
 
+        <TournamentRounds
+          v-if="isRoundFormat(tournament.format)"
+          :format="tournament.format"
+          :matches="tournament.matches"
+          :standings="tournament.standings"
+          show-play-button
+          @play="playMatch"
+        />
         <!-- League format -->
         <template v-if="isLeague">
           <!-- League tab navigation -->

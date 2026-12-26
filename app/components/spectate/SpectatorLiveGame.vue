@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { GameState, ThrowResult } from '~/types/game'
+import { nextThrower } from '#shared/game-models'
 import { threeDartAverage, throwPoints, turnTotal } from '~/types/game'
 
 const props = defineProps<{
@@ -88,6 +89,9 @@ function turnPlayerName(turn: { player_index: number }): string {
           <span v-if="isMatch" class="text-[0.65rem] font-semibold text-fg-muted bg-surface-2 px-[5px] py-[1px] rounded-sm tabular-nums whitespace-nowrap">L {{ gameState.current_set_legs[i] ?? 0 }}</span>
         </div>
       </div>
+      <span v-if="player.members && !gameState.is_finished" class="truncate text-center text-xs font-bold px-sm pb-xs">
+        {{ i === gameState.current_player_index ? 'Throwing' : 'Next' }} · {{ nextThrower(player) }}
+      </span>
       <div class="text-[clamp(2rem,5vw,4rem)] font-black tabular-nums leading-none" :class="i === gameState.current_player_index ? 'text-yellow' : 'text-fg'">
         {{ displayScores[i] ?? player.score }}
       </div>

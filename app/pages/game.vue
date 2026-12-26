@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ThrowResult } from '~/types/game'
+import { nextThrower } from '#shared/game-models'
 import { isVisitScoreTurn, threeDartAverage, throwLabel, throwPoints, turnTotal } from '~/types/game'
 import { getCheckout } from '~/utils/checkouts'
 
@@ -352,6 +353,9 @@ watch(hasGame, (active) => {
             <span class="text-[0.7rem] text-fg-muted whitespace-nowrap text-right">{{ playerDarts(i) }} darts</span>
           </span>
         </div>
+        <span v-if="player.members && !state.is_finished" class="truncate text-center text-xs font-bold px-sm pb-xs">
+          {{ i === state.current_player_index ? 'Throwing' : 'Next' }} · {{ nextThrower(player) }}
+        </span>
         <!-- Mobile stats row -->
         <div
           class="md:hidden flex items-center justify-center gap-[6px] px-sm pb-[5px] text-[0.68rem] font-extrabold tabular-nums"

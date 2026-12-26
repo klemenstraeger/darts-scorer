@@ -28,7 +28,7 @@ export const tournaments = pgTable('tournaments', {
   id: serial('id').primaryKey(),
   userId: uuid('user_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
   name: text('name').notNull(),
-  format: text('format').notNull(), // knockout | league | group_only | group_knockout
+  format: text('format').notNull(), // knockout | league | group_only | group_knockout | swiss | double_elimination
   status: text('status').notNull().default('created'), // created | in_progress | completed
   gameMode: text('game_mode').notNull().default('501'),
   checkout: text('checkout').notNull().default('double_out'),
@@ -36,7 +36,7 @@ export const tournaments = pgTable('tournaments', {
   setsToWin: integer('sets_to_win').notNull().default(1),
   groupCount: integer('group_count'),
   advancePerGroup: integer('advance_per_group'),
-  teamMode: text('team_mode'), // null | 'doubles'
+  teamMode: text('team_mode'), // null | 'team' | 'doubles' (legacy)
   winnerName: text('winner_name'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),

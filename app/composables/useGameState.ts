@@ -29,6 +29,7 @@ let preFinishSnapshot: string | null = null
 const recentAchievements = ref<UnlockedAchievement[]>([])
 let dbSyncTimer: ReturnType<typeof setTimeout> | null = null
 let dbSyncDirty = false
+let gameSave: Promise<void> | undefined
 let lastCheckoutAnnouncement: { playerIndex: number, score: number } | null = null
 
 function persistToStorage(tournamentMatchId: number | null = null, tournamentId: number | null = null) {
@@ -127,8 +128,6 @@ export function useGameState() {
   }
 
   function getTournamentContext(): { matchId: number | null, tournamentId: number | null } {
-    // Read from composable refs (set by setContext) — not localStorage,
-    // because newGame() persists before setContext() is called.
     return {
       matchId: ctxMatchId.value,
       tournamentId: ctxTournamentId.value,
@@ -139,6 +138,7 @@ export function useGameState() {
     mode: string = '501',
     players?: PlayerDescriptor[] | string[],
     options?: {
+      tournament?: { matchId: number, tournamentId: number }
       checkout?: string
       legs_to_win?: number
       sets_to_win?: number
@@ -158,7 +158,11 @@ export function useGameState() {
       resolvedSets,
     )
     syncToStore()
-    persistToStorage()
+    if (options?.tournament)
+      setContext(options.tournament.matchId, options.tournament.tournamentId)
+    else
+      clearTournamentContext()
+    persistToStorage(ctxMatchId.value, ctxTournamentId.value)
     if (isAuthenticated.value)
       scheduleDatabaseSync()
     hasActiveGame.value = true
@@ -166,7 +170,7 @@ export function useGameState() {
     announcer.announceGameStart()
 
     // Save last-used game settings for quick-start
-    if (players && players.length >= 2) {
+    if (!options?.tournament && players && players.length >= 2) {
       const { saveLastGameSettings } = useSettings()
       const descriptors: PlayerDescriptor[] = players.map(p =>
         typeof p === 'string' ? { name: p } : p,
@@ -197,7 +201,7 @@ export function useGameState() {
     // Save finished game to server (only for authenticated users)
     if (isAuthenticated.value) {
       const ctx = getTournamentContext()
-      $fetch<{ gameId: number, newAchievements: UnlockedAchievement[] }>('/api/game/save', {
+      gameSave = $fetch<{ gameId: number, newAchievements: UnlockedAchievement[] }>('/api/game/save', {
         method: 'POST',
         body: {
           state: JSON.parse(JSON.stringify(engine.state)),
@@ -414,6 +418,8 @@ export function useGameState() {
     }
 
     engine = null
+    pendingGameOver.value = false
+    preFinishSnapshot = null
     store.resetState()
     clearStorage()
     if (isAuthenticated.value)
@@ -427,6 +433,8 @@ export function useGameState() {
     const active = !!persisted?.state && persisted.state.players.length > 0
       && (!persisted.state.is_finished || pendingGameOver.value)
     hasActiveGame.value = active
+    if (active && persisted?.tournamentMatchId && persisted.tournamentId)
+      setContext(persisted.tournamentMatchId, persisted.tournamentId)
     // Clean up stale store state when no active game exists
     if (!active && store.hasGame) {
       engine = null
@@ -457,6 +465,7 @@ export function useGameState() {
     visitScore,
     stopGame,
     loadState,
+    waitForGameSave: () => gameSave,
     checkActiveGame,
     clearAchievements,
     confirmGameOver,

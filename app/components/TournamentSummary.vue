@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CheckoutMode } from '~/types/game'
-import type { TournamentFormat } from '~/types/tournament'
+import type { TeamMode, TournamentFormat } from '~/types/tournament'
 import { FORMAT_LABELS } from '~/types/tournament'
 
 const props = defineProps<{
@@ -13,7 +13,7 @@ const props = defineProps<{
   setsToWin: number
   groupCount?: number
   advancePerGroup?: number
-  teamMode?: 'doubles' | null
+  teamMode?: TeamMode
 }>()
 
 const { getAvatarProps } = usePlayers()
@@ -37,7 +37,7 @@ const checkoutLabel = computed(() =>
     <!-- Format badge -->
     <div class="flex gap-sm flex-wrap justify-center">
       <span class="px-lg py-xs bg-yellow-light border-2 border-black rounded-sm text-[0.8rem] font-bold text-black">{{ FORMAT_LABELS[format] }}</span>
-      <span v-if="teamMode" class="px-lg py-xs bg-yellow-light border-2 border-black rounded-sm text-[0.8rem] font-bold text-black">Doubles</span>
+      <span v-if="teamMode" class="px-lg py-xs bg-yellow-light border-2 border-black rounded-sm text-[0.8rem] font-bold text-black">Teams</span>
     </div>
 
     <!-- Players / Teams -->

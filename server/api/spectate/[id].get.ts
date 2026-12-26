@@ -35,7 +35,7 @@ export default defineEventHandler(async (event) => {
   const [participantRows, matchRows, standingRows] = await Promise.all([
     db.select().from(tournamentParticipants).where(eq(tournamentParticipants.tournamentId, id)),
     db.select().from(tournamentMatches).where(eq(tournamentMatches.tournamentId, id)),
-    db.select().from(tournamentStandings).where(eq(tournamentStandings.tournamentId, id)),
+    db.select().from(tournamentStandings).where(eq(tournamentStandings.tournamentId, id)).orderBy(tournamentStandings.id),
   ])
 
   // Load player avatar data for all participants

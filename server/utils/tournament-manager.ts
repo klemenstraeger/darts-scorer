@@ -4,7 +4,9 @@
  */
 
 import type { GameState } from '../../shared/game-models'
-import { and, asc, desc, eq } from 'drizzle-orm'
+import type { TeamMode, TournamentFormat } from '../../shared/tournament'
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
+import { isRoundFormat, validateRosters } from '../../shared/tournament'
 import {
   teamMembers,
   teams,
@@ -13,6 +15,7 @@ import {
   tournaments,
   tournamentStandings,
 } from '../db/schema'
+import { nextRound } from './tournament-rounds'
 import {
   generateGroupSchedule,
   generateKnockoutBracket,
@@ -21,7 +24,7 @@ import {
 
 export interface CreateTournamentConfig {
   name: string
-  format: 'knockout' | 'league' | 'group_only' | 'group_knockout'
+  format: TournamentFormat
   playerNames: string[]
   gameMode?: string
   checkout?: string
@@ -29,8 +32,10 @@ export interface CreateTournamentConfig {
   setsToWin?: number
   groupCount?: number
   advancePerGroup?: number
-  teamMode?: 'doubles' | null
+  teamMode?: TeamMode
 }
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
 class TournamentManager {
   async create(userId: string, config: CreateTournamentConfig) {
@@ -52,105 +57,108 @@ class TournamentManager {
 
     const teamMode = config.teamMode ?? null
 
-    // Insert tournament
-    const [tournament] = await db
-      .insert(tournaments)
-      .values({
-        userId,
-        name,
-        format,
-        gameMode,
-        checkout,
-        legsToWin,
-        setsToWin,
-        groupCount: groupCount ?? null,
-        advancePerGroup: advancePerGroup ?? null,
-        teamMode,
-      })
-      .returning()
-
-    const tournamentId = tournament!.id
-
-    // Resolve team IDs if team tournament
     const teamIdMap = new Map<string, number>()
     if (teamMode) {
-      for (const pn of playerNames) {
-        const [team] = await db
-          .select({ id: teams.id })
-          .from(teams)
-          .where(and(eq(teams.userId, userId), eq(teams.name, pn)))
-        if (team)
-          teamIdMap.set(pn, team.id)
-      }
+      const teamsWithMembers = await this.loadTeams(userId, playerNames)
+      for (const team of teamsWithMembers)
+        teamIdMap.set(team.name, team.id)
     }
 
-    // Insert participants
-    const participantValues = playerNames.map((pn, i) => ({
-      tournamentId,
-      playerName: pn,
-      seed: i + 1,
-      groupIndex: null as number | null,
-      teamId: teamIdMap.get(pn) ?? null,
-    }))
+    const tournamentId = await db.transaction(async (tx) => {
+      // Insert tournament
+      const [tournament] = await tx
+        .insert(tournaments)
+        .values({
+          userId,
+          name,
+          format,
+          gameMode,
+          checkout,
+          legsToWin,
+          setsToWin,
+          groupCount: groupCount ?? null,
+          advancePerGroup: advancePerGroup ?? null,
+          teamMode,
+        })
+        .returning()
 
-    // Generate matches based on format
-    if (format === 'knockout') {
-      const matchTemplates = generateKnockoutBracket(playerNames)
+      const tournamentId = tournament!.id
 
-      await db.insert(tournamentParticipants).values(participantValues)
-      if (matchTemplates.length > 0) {
-        await db.insert(tournamentMatches).values(
-          matchTemplates.map(m => ({ tournamentId, ...m })),
+      // Insert participants
+      const participantValues = playerNames.map((pn, i) => ({
+        tournamentId,
+        playerName: pn,
+        seed: i + 1,
+        groupIndex: null as number | null,
+        teamId: teamIdMap.get(pn) ?? null,
+      }))
+
+      // Generate matches based on format
+      if (isRoundFormat(format)) {
+        await tx.insert(tournamentParticipants).values(participantValues)
+        await tx.insert(tournamentStandings).values(playerNames.map(playerName => ({ tournamentId, playerName })))
+        await this.advanceRound(tx, tournamentId, format)
+      }
+      else if (format === 'knockout') {
+        const matchTemplates = generateKnockoutBracket(playerNames)
+
+        await tx.insert(tournamentParticipants).values(participantValues)
+        if (matchTemplates.length > 0) {
+          await tx.insert(tournamentMatches).values(
+            matchTemplates.map(m => ({ tournamentId, ...m })),
+          )
+        }
+      }
+      else if (format === 'league') {
+        const matchTemplates = generateRoundRobinSchedule(playerNames)
+
+        await tx.insert(tournamentParticipants).values(participantValues)
+        if (matchTemplates.length > 0) {
+          await tx.insert(tournamentMatches).values(
+            matchTemplates.map(m => ({ tournamentId, ...m })),
+          )
+        }
+
+        // Initialize standings
+        await tx.insert(tournamentStandings).values(
+          playerNames.map(pn => ({ tournamentId, playerName: pn })),
         )
       }
-    }
-    else if (format === 'league') {
-      const matchTemplates = generateRoundRobinSchedule(playerNames)
+      else if (format === 'group_only' || format === 'group_knockout') {
+        const gc = groupCount ?? 2
+        const apg = advancePerGroup ?? 2
+        const { assignments, matches: matchTemplates } = generateGroupSchedule(playerNames, gc)
 
-      await db.insert(tournamentParticipants).values(participantValues)
-      if (matchTemplates.length > 0) {
-        await db.insert(tournamentMatches).values(
-          matchTemplates.map(m => ({ tournamentId, ...m })),
+        // Update participant group assignments
+        const participantsWithGroups = participantValues.map((p) => {
+          const assignment = assignments.find(a => a.playerName === p.playerName)
+          return { ...p, groupIndex: assignment?.groupIndex ?? null }
+        })
+
+        await tx.insert(tournamentParticipants).values(participantsWithGroups)
+        if (matchTemplates.length > 0) {
+          await tx.insert(tournamentMatches).values(
+            matchTemplates.map(m => ({ tournamentId, ...m })),
+          )
+        }
+
+        // Initialize standings per group
+        await tx.insert(tournamentStandings).values(
+          participantsWithGroups.map(p => ({
+            tournamentId,
+            playerName: p.playerName,
+            groupIndex: p.groupIndex,
+          })),
         )
+
+        // Update tournament with actual group config
+        await tx.update(tournaments)
+          .set({ groupCount: gc, advancePerGroup: apg })
+          .where(eq(tournaments.id, tournamentId))
       }
 
-      // Initialize standings
-      await db.insert(tournamentStandings).values(
-        playerNames.map(pn => ({ tournamentId, playerName: pn })),
-      )
-    }
-    else if (format === 'group_only' || format === 'group_knockout') {
-      const gc = groupCount ?? 2
-      const apg = advancePerGroup ?? 2
-      const { assignments, matches: matchTemplates } = generateGroupSchedule(playerNames, gc)
-
-      // Update participant group assignments
-      const participantsWithGroups = participantValues.map((p) => {
-        const assignment = assignments.find(a => a.playerName === p.playerName)
-        return { ...p, groupIndex: assignment?.groupIndex ?? null }
-      })
-
-      await db.insert(tournamentParticipants).values(participantsWithGroups)
-      if (matchTemplates.length > 0) {
-        await db.insert(tournamentMatches).values(
-          matchTemplates.map(m => ({ tournamentId, ...m })),
-        )
-      }
-
-      // Initialize standings per group
-      await db.insert(tournamentStandings).values(
-        participantsWithGroups.map(p => ({
-          tournamentId,
-          playerName: p.playerName,
-          groupIndex: p.groupIndex,
-        })),
-      )
-
-      // Update tournament with actual group config
-      await db.update(tournaments)
-        .set({ groupCount: gc, advancePerGroup: apg })
-        .where(eq(tournaments.id, tournamentId))
-    }
+      return tournamentId
+    })
 
     return this.getTournament(userId, tournamentId)
   }
@@ -183,10 +191,16 @@ class TournamentManager {
       throw createError({ statusCode: 400, message: 'Match players not yet determined' })
     }
 
-    // Update match status
-    await db.update(tournamentMatches)
+    const rosters = tournament.teamMode
+      ? (await this.loadTeams(userId, [match.player1Name, match.player2Name], tournamentId)).map(t => t.members)
+      : undefined
+
+    const [started] = await db.update(tournamentMatches)
       .set({ status: 'in_progress' })
-      .where(eq(tournamentMatches.id, matchId))
+      .where(and(eq(tournamentMatches.id, matchId), eq(tournamentMatches.status, 'pending')))
+      .returning({ id: tournamentMatches.id })
+    if (!started)
+      throw createError({ statusCode: 409, message: 'Match already started' })
 
     // Update tournament status if first match
     if (tournament.status === 'created') {
@@ -205,28 +219,10 @@ class TournamentManager {
       setsToWin: tournament.setsToWin,
       matchId,
       tournamentId,
-      teamMode: tournament.teamMode as 'doubles' | null,
+      teamMode: tournament.teamMode as TeamMode,
     }
 
-    // For doubles, resolve team members to build 4-player order
-    if (tournament.teamMode === 'doubles') {
-      const team1Members = await this.getTeamMembers(userId, match.player1Name!)
-      const team2Members = await this.getTeamMembers(userId, match.player2Name!)
-
-      // Interleaved order: A1, B1, A2, B2
-      const playerOrder: string[] = []
-      const maxLen = Math.max(team1Members.length, team2Members.length)
-      for (let i = 0; i < maxLen; i++) {
-        if (team1Members[i])
-          playerOrder.push(team1Members[i]!.playerName)
-        if (team2Members[i])
-          playerOrder.push(team2Members[i]!.playerName)
-      }
-
-      return { ...baseConfig, playerOrder }
-    }
-
-    return baseConfig
+    return { ...baseConfig, rosters }
   }
 
   async completeMatch(userId: string, matchId: number, gameState: GameState, gameId: number) {
@@ -235,7 +231,7 @@ class TournamentManager {
       .from(tournamentMatches)
       .where(eq(tournamentMatches.id, matchId))
 
-    if (!match)
+    if (!match || match.status !== 'in_progress')
       return
 
     const winnerIndex = gameState.winner_index
@@ -248,63 +244,57 @@ class TournamentManager {
       .from(tournaments)
       .where(eq(tournaments.id, match.tournamentId))
 
-    if (!tournament)
+    if (!tournament || tournament.userId !== userId)
       return
 
-    let winnerName: string
-    let loserName: string
-    let p1LegsWon: number
-    let p2LegsWon: number
-
-    if (tournament.teamMode === 'doubles') {
-      // Doubles: 4 players with interleaved order [A1, B1, A2, B2]
-      // Even indices (0, 2) = team1 (match.player1Name)
-      // Odd indices (1, 3) = team2 (match.player2Name)
-      const isTeam1Winner = winnerIndex % 2 === 0
-      winnerName = isTeam1Winner ? match.player1Name! : match.player2Name!
-      loserName = isTeam1Winner ? match.player2Name! : match.player1Name!
-
-      // Aggregate legs: sum legs from each team's players
-      const totalLegsForTeam = (evenOrOdd: 0 | 1): number => {
-        let total = 0
-        for (let i = evenOrOdd; i < gameState.players.length; i += 2) {
-          const completedSetLegs = (gameState.sets_won[i] ?? 0) * gameState.legs_to_win
-          const currentSetLegs = gameState.current_set_legs[i] ?? 0
-          total += completedSetLegs + currentSetLegs
-        }
-        return total
-      }
-
-      p1LegsWon = totalLegsForTeam(0) // team1 = even indices
-      p2LegsWon = totalLegsForTeam(1) // team2 = odd indices
-    }
-    else {
-      // Standard 2-player match
-      winnerName = gameState.players[winnerIndex]!.name
-      const loserIndex = winnerIndex === 0 ? 1 : 0
-      loserName = gameState.players[loserIndex]!.name
-
-      const totalLegsForPlayer = (idx: number): number => {
-        const completedSetLegs = (gameState.sets_won[idx] ?? 0) * gameState.legs_to_win
-        const currentSetLegs = gameState.current_set_legs[idx] ?? 0
-        return completedSetLegs + currentSetLegs
-      }
-
-      p1LegsWon = totalLegsForPlayer(0)
-      p2LegsWon = totalLegsForPlayer(1)
+    // Older doubles games stored four interleaved scores. New games
+    // have a single scoring side for each team, just like singles.
+    const legacy = tournament.teamMode === 'doubles' && gameState.players.length > 2
+    if (!legacy && (gameState.players.length !== 2 || gameState.players[0]?.name !== match.player1Name
+      || gameState.players[1]?.name !== match.player2Name)) {
+      throw createError({ statusCode: 400, message: 'Players do not match this fixture' })
     }
 
-    // Update match
-    await db.update(tournamentMatches)
-      .set({
-        status: 'completed',
-        winnerName,
-        loserName,
-        gameId,
-        player1LegsWon: p1LegsWon,
-        player2LegsWon: p2LegsWon,
-      })
-      .where(eq(tournamentMatches.id, matchId))
+    const firstWon = winnerIndex % 2 === 0
+    const winnerName = firstWon ? match.player1Name! : match.player2Name!
+    const loserName = firstWon ? match.player2Name! : match.player1Name!
+    const legs = (side: number) => gameState.players.reduce((sum, player, i) => {
+      if (i % 2 !== side)
+        return sum
+      // The final set still appears in current_set_legs at checkout.
+      const priorSets = (gameState.sets_won[i] ?? 0) - (i === winnerIndex ? 1 : 0)
+      return sum + (player.totalLegs ?? (Math.max(0, priorSets) * gameState.legs_to_win + (gameState.current_set_legs[i] ?? 0)))
+    }, 0)
+    const p1LegsWon = legs(0)
+    const p2LegsWon = legs(1)
+
+    const format = tournament.format
+    const completed = await db.transaction(async (tx) => {
+      // Serialize results within a round so only the last match creates pairings.
+      if (isRoundFormat(format))
+        await tx.select({ id: tournaments.id }).from(tournaments).where(eq(tournaments.id, tournament.id)).for('update')
+
+      const [saved] = await tx.update(tournamentMatches)
+        .set({
+          status: 'completed',
+          winnerName,
+          loserName,
+          gameId,
+          player1LegsWon: p1LegsWon,
+          player2LegsWon: p2LegsWon,
+        })
+        .where(and(eq(tournamentMatches.id, matchId), eq(tournamentMatches.status, 'in_progress')))
+        .returning({ id: tournamentMatches.id })
+      if (!saved)
+        return false
+      if (isRoundFormat(format)) {
+        await this.updateStandings(match.tournamentId, match, winnerName, loserName, p1LegsWon, p2LegsWon, tx)
+        await this.advanceRound(tx, match.tournamentId, format)
+      }
+      return true
+    })
+    if (!completed || isRoundFormat(format))
+      return
 
     if (match.phase === 'knockout') {
       await this.advanceKnockout(match.tournamentId, match, winnerName)
@@ -332,7 +322,7 @@ class TournamentManager {
 
     await db.update(tournamentMatches)
       .set({ status: 'pending' })
-      .where(and(eq(tournamentMatches.id, matchId), eq(tournamentMatches.tournamentId, tournamentId)))
+      .where(and(eq(tournamentMatches.id, matchId), eq(tournamentMatches.tournamentId, tournamentId), eq(tournamentMatches.status, 'in_progress')))
   }
 
   private async advanceKnockout(tournamentId: number, match: typeof tournamentMatches.$inferSelect, winnerName: string) {
@@ -369,6 +359,36 @@ class TournamentManager {
     }
   }
 
+  private async advanceRound(tx: Transaction, tournamentId: number, format: 'swiss' | 'double_elimination') {
+    const history = await tx.select().from(tournamentMatches).where(eq(tournamentMatches.tournamentId, tournamentId))
+    if (history.some(m => m.status !== 'completed'))
+      return
+
+    const standings = await tx.select({
+      playerName: tournamentStandings.playerName,
+      seed: tournamentParticipants.seed,
+      lost: tournamentStandings.lost,
+      points: tournamentStandings.points,
+      legDifference: tournamentStandings.legDifference,
+    }).from(tournamentStandings).innerJoin(tournamentParticipants, and(
+      eq(tournamentParticipants.tournamentId, tournamentStandings.tournamentId),
+      eq(tournamentParticipants.playerName, tournamentStandings.playerName),
+    )).where(eq(tournamentStandings.tournamentId, tournamentId))
+
+    const { winner, matches } = nextRound(format, standings, history)
+    if (winner) {
+      await tx.update(tournaments).set({ status: 'completed', winnerName: winner, updatedAt: new Date() }).where(eq(tournaments.id, tournamentId))
+      return
+    }
+
+    await tx.insert(tournamentMatches).values(matches.map(m => ({ tournamentId, ...m })))
+    const bye = matches.find(m => !m.player2Name)
+    if (format === 'swiss' && bye) {
+      // Byes give full points without recording a game or fictitious legs.
+      await tx.update(tournamentStandings).set({ points: sql`${tournamentStandings.points} + 3` }).where(and(eq(tournamentStandings.tournamentId, tournamentId), eq(tournamentStandings.playerName, bye.player1Name)))
+    }
+  }
+
   private async updateStandings(
     tournamentId: number,
     match: typeof tournamentMatches.$inferSelect,
@@ -376,13 +396,14 @@ class TournamentManager {
     loserName: string,
     p1Legs: number,
     p2Legs: number,
+    client: Transaction | typeof db = db,
   ) {
     // p1Legs/p2Legs correspond to match.player1Name/player2Name
     const winnerLegs = winnerName === match.player1Name ? p1Legs : p2Legs
     const loserLegs = winnerName === match.player1Name ? p2Legs : p1Legs
 
     // Update winner
-    const [winnerStanding] = await db
+    const [winnerStanding] = await client
       .select()
       .from(tournamentStandings)
       .where(and(
@@ -391,7 +412,7 @@ class TournamentManager {
       ))
 
     if (winnerStanding) {
-      await db.update(tournamentStandings)
+      await client.update(tournamentStandings)
         .set({
           played: winnerStanding.played + 1,
           won: winnerStanding.won + 1,
@@ -404,7 +425,7 @@ class TournamentManager {
     }
 
     // Update loser
-    const [loserStanding] = await db
+    const [loserStanding] = await client
       .select()
       .from(tournamentStandings)
       .where(and(
@@ -413,7 +434,7 @@ class TournamentManager {
       ))
 
     if (loserStanding) {
-      await db.update(tournamentStandings)
+      await client.update(tournamentStandings)
         .set({
           played: loserStanding.played + 1,
           lost: loserStanding.lost + 1,
@@ -548,21 +569,31 @@ class TournamentManager {
     }
   }
 
-  private async getTeamMembers(userId: string, teamName: string) {
-    const [team] = await db
-      .select()
-      .from(teams)
-      .where(and(eq(teams.userId, userId), eq(teams.name, teamName)))
-
-    if (!team) {
-      throw createError({ statusCode: 404, message: `Team "${teamName}" not found` })
-    }
-
-    return db
-      .select()
-      .from(teamMembers)
-      .where(eq(teamMembers.teamId, team.id))
-      .orderBy(asc(teamMembers.position))
+  private async loadTeams(userId: string, names: string[], tournamentId?: number) {
+    // Match names are fixed at registration. Resolve the saved team ID
+    // so a later rename cannot switch a side to a different roster.
+    const rows = tournamentId
+      ? await db.select({ id: teams.id, name: tournamentParticipants.playerName, member: teamMembers.playerName })
+          .from(tournamentParticipants)
+          .innerJoin(teams, eq(teams.id, tournamentParticipants.teamId))
+          .innerJoin(teamMembers, eq(teamMembers.teamId, teams.id))
+          .where(and(eq(teams.userId, userId), eq(tournamentParticipants.tournamentId, tournamentId), inArray(tournamentParticipants.playerName, names)))
+          .orderBy(asc(teamMembers.position))
+      : await db.select({ id: teams.id, name: teams.name, member: teamMembers.playerName })
+          .from(teams)
+          .innerJoin(teamMembers, eq(teamMembers.teamId, teams.id))
+          .where(and(eq(teams.userId, userId), inArray(teams.name, names)))
+          .orderBy(asc(teamMembers.position))
+    const result = names.map((name) => {
+      const team = rows.filter(row => row.name === name)
+      if (!team[0])
+        throw createError({ statusCode: 400, message: `Team "${name}" not found` })
+      return { id: team[0].id, name, members: team.map(row => row.member) }
+    })
+    const error = validateRosters(result.map(team => team.members))
+    if (error)
+      throw createError({ statusCode: 400, message: error })
+    return result
   }
 
   async getTournament(userId: string, id: number) {
@@ -589,6 +620,7 @@ class TournamentManager {
       .select()
       .from(tournamentStandings)
       .where(eq(tournamentStandings.tournamentId, id))
+      .orderBy(asc(tournamentStandings.id))
 
     return {
       ...tournament,
@@ -669,8 +701,8 @@ class TournamentManager {
     }
 
     // Only schedule league / group formats (they have fixed match lists)
-    if (tournament.format === 'knockout') {
-      throw createError({ statusCode: 400, message: 'Knockout tournaments do not support fixture scheduling' })
+    if (tournament.format === 'knockout' || isRoundFormat(tournament.format)) {
+      throw createError({ statusCode: 400, message: 'This format does not support fixture scheduling' })
     }
 
     // Load all pending/in_progress matches (don't reschedule completed ones)

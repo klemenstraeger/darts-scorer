@@ -154,7 +154,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <AuthGate feature="Teams" description="Sign in to create and manage teams for doubles tournaments.">
+  <AuthGate feature="Teams" description="Sign in to create and manage teams for tournaments.">
     <div class="px-lg py-xl max-w-[700px] mx-auto w-full">
       <!-- Hero -->
       <div
@@ -168,7 +168,7 @@ onMounted(() => {
             Teams
           </h2>
           <p class="text-[0.9rem] text-fg-secondary">
-            Create and manage your teams for doubles tournaments.
+            Create and manage your teams for tournaments.
           </p>
         </div>
       </div>

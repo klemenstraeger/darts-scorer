@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { CheckoutMode } from '~/types/game'
 import type { TournamentFormat } from '~/types/tournament'
+import { swissRounds, validateRosters } from '#shared/tournament'
 
 // ── Wizard state ──────────────────────────────────────────────────────
 const step = ref(1)
@@ -21,9 +22,16 @@ const error = ref('')
 
 const isTeamMode = computed(() => participantType.value === 'team')
 
+const { getTeamByName } = useTeams()
+const rosterError = computed(() => isTeamMode.value
+  ? validateRosters(selectedPlayers.value.map(name => getTeamByName(name)?.members.map(m => m.playerName) ?? []))
+  : undefined)
+
 const formats: { value: TournamentFormat, label: string }[] = [
   { value: 'knockout', label: 'Knockout' },
   { value: 'league', label: 'League' },
+  { value: 'swiss', label: 'Swiss' },
+  { value: 'double_elimination', label: 'Double Elimination' },
   { value: 'group_only', label: 'Groups' },
   { value: 'group_knockout', label: 'Groups + KO' },
 ]
@@ -38,7 +46,7 @@ const minPlayers = computed(() => isGroupFormat.value ? groupCount.value * 2 : 2
 const canAdvance = computed(() => {
   switch (step.value) {
     case 1: return name.value.trim().length > 0
-    case 2: return selectedPlayers.value.length >= minPlayers.value
+    case 2: return !rosterError.value && selectedPlayers.value.length >= minPlayers.value
     case 3: return true
     case 4: return true
     default: return false
@@ -84,7 +92,7 @@ async function createTournament() {
           advancePerGroup: advancePerGroup.value,
         }),
         ...(isTeamMode.value && {
-          teamMode: 'doubles' as const,
+          teamMode: 'team' as const,
         }),
       },
     })
@@ -140,11 +148,25 @@ async function createTournament() {
           <!-- Format -->
           <div class="bg-surface-1 border-2 border-black rounded-lg shadow-md w-full p-lg flex flex-col items-center gap-md">
             <span class="text-[0.75rem] font-semibold text-fg-muted uppercase tracking-widest">Format</span>
-            <ModeToggle
-              :model-value="format"
-              :options="formats"
-              @update:model-value="format = $event as TournamentFormat"
-            />
+            <div class="grid grid-cols-2 gap-sm w-full">
+              <button
+                v-for="option in formats"
+                :key="option.value"
+                type="button"
+                class="border-2 border-black rounded-md px-sm py-md text-sm font-bold cursor-pointer"
+                :class="format === option.value ? 'bg-yellow text-black shadow-sm' : 'bg-surface-2 text-fg'"
+                :aria-pressed="format === option.value"
+                @click="format = option.value"
+              >
+                {{ option.label }}
+              </button>
+            </div>
+            <p v-if="format === 'swiss'" class="text-sm text-fg-muted text-center">
+              Play every round against opponents with similar records. Field size sets the number of rounds.
+            </p>
+            <p v-if="format === 'double_elimination'" class="text-sm text-fg-muted text-center">
+              A first loss moves you to the lower bracket. A second knocks you out.
+            </p>
           </div>
 
           <!-- Participant Type -->
@@ -154,7 +176,7 @@ async function createTournament() {
               :model-value="participantType"
               :options="[
                 { value: 'individual', label: 'Individual' },
-                { value: 'team', label: 'Teams (Doubles)' },
+                { value: 'team', label: 'Teams' },
               ]"
               @update:model-value="participantType = $event as 'individual' | 'team'; selectedPlayers = []"
             />
@@ -170,6 +192,18 @@ async function createTournament() {
             Pick at least {{ minPlayers }} {{ isTeamMode ? 'teams' : 'players' }} for this format.
           </p>
 
+          <p v-if="format === 'swiss' && selectedPlayers.length >= 2" class="font-bold text-sm">
+            Swiss rounds · {{ swissRounds(selectedPlayers.length) }}
+          </p>
+          <div v-if="isTeamMode" class="text-center text-sm text-fg-muted">
+            Equal-sized teams share one score. Teammates rotate after each visit.
+            <NuxtLink to="/teams" class="font-bold underline">
+              Manage teams
+            </NuxtLink>
+            <p v-if="rosterError" class="text-red" role="alert">
+              {{ rosterError }}
+            </p>
+          </div>
           <TeamPicker
             v-if="isTeamMode"
             v-model="selectedPlayers"
@@ -241,7 +275,7 @@ async function createTournament() {
             :sets-to-win="setsToWin"
             :group-count="isGroupFormat ? groupCount : undefined"
             :advance-per-group="format === 'group_knockout' ? advancePerGroup : undefined"
-            :team-mode="isTeamMode ? 'doubles' : undefined"
+            :team-mode="isTeamMode ? 'team' : undefined"
           />
 
           <div v-if="error" class="text-red text-[0.85rem] font-semibold text-center">

@@ -23,7 +23,7 @@ export async function saveFinishedGame(userId: string, state: GameState): Promis
 
     // Ensure players exist for this user (skip bots)
     for (const player of state.players) {
-      if (player.isBot)
+      if (player.isBot || player.members)
         continue
       await db
         .insert(players)
@@ -90,6 +90,10 @@ export async function saveFinishedGame(userId: string, state: GameState): Promis
 
     // eslint-disable-next-line no-console
     console.log(`Game ${gameId} saved (${winnerName} won) for user ${userId}`)
+
+    // Shared team scores do not earn individual ratings or achievements.
+    if (state.players.some(p => p.members))
+      return { gameId, newAchievements: [] }
 
     // Update Elo ratings for 2-player human games
     await updateEloRatings(userId, state, gameId)

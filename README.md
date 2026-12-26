@@ -8,13 +8,20 @@ Professional darts scoring and tournament management app. Free, open-source, and
 
 - **Game Scoring** — 501, 301, and other X01 variants with double-out or single-out finish rules. Supports 1–4 players per game with multi-leg and multi-set matches.
 - **Interactive Dartboard** — SVG dartboard for tap-to-score input alongside a numpad for quick manual entry.
-- **Tournament System** — Create and manage tournaments with knockout, round-robin league, group stage, and hybrid formats.
+- **Tournament System** — Host knockout, round-robin league, groups, groups plus knockout, Swiss, or double elimination for up to 16 entrants.
+- **Teams** — Select equal-sized teams of two or more in any format. Teams share a score, legs, and sets. Members rotate in roster order every visit, starting from the first member for each leg.
 - **AI Opponents** — Play against bot players with 4 difficulty levels, powered by a realistic throw engine with checkout logic.
 - **Statistics** — 15+ metrics including averages, checkout percentages, scoring breakdowns, trends over time, and dart heatmaps (via Unovis charts).
 - **Live Spectating** — Share your game screen in real-time via WebRTC peer-to-peer broadcasting.
 - **Player Management** — Create player profiles with custom avatars, track history across games and tournaments.
 - **PWA** — Installable on any device, works offline with service worker caching.
 - **Dark Mode** — Dark theme by default with light mode toggle.
+
+## Tournament rules
+
+- **Swiss** runs for the ceiling of log₂ of the entrant count. Eight entrants play three rounds, and nine to sixteen play four. Pairings minimize repeat opponents first and point differences second. A win or bye earns three points. Byes go to the lowest-ranked entrant with the fewest previous byes. Leg difference breaks ties, followed by selection order.
+- **Double elimination** pairs unbeaten entrants and one-loss entrants separately after each round. The last unbeaten entrant waits for the lower bracket winner. If the unbeaten entrant loses the final, both finalists have one loss and play a deciding match.
+- **Teams** use the saved roster at match start. No member can play for two teams in the same draw. Team results do not award individual Elo or achievements.
 
 ## Tech Stack
 

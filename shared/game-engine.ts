@@ -42,6 +42,7 @@ export class GameEngine {
       sets_to_win: setsToWin,
       players: descriptors.map((d): Player => ({
         name: d.name,
+        ...(d.members ? { members: d.members } : {}),
         score: starting,
         legs_won: 0,
         sets_won: 0,
@@ -247,6 +248,7 @@ export class GameEngine {
     const idx = state.current_player_index
     const player = state.players[idx]!
 
+    player.totalLegs = (player.totalLegs ?? player.legs_won) + 1
     player.legs_won += 1
     state.current_set_legs[idx] = (state.current_set_legs[idx] ?? 0) + 1
 
